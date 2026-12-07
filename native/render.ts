@@ -280,12 +280,6 @@ function build(): void {
   felt.position.y = FELT_Y;
   felt.receiveShadow = true;
   g.add(felt);
-  const mTray = lit({ color: theme.cellInlay, roughness: 0.9, map: detailed ? feltTex : null });
-  const trayMat = new Mesh(new PlaneGeometry(L.trayN * PITCH + 0.5, 1.45), mTray);
-  trayMat.rotation.x = -PI / 2;
-  trayMat.position.set(0, FELT_Y - 0.003, L.trayZ);
-  trayMat.receiveShadow = true;
-  g.add(trayMat);
 
   props = new Group();
   props.visible = detailed;
@@ -441,6 +435,8 @@ export function applyLook(next: Look): void {
   keyLight.castShadow = shadows;
   // Since minor 23 the engine keeps the game's mapSize whatever the level, so the level's size is set here.
   if (shadows) keyLight.shadow.mapSize = next.shadows;
+  // Engine 1.58 contact-hardening shadows (PCSS) soften studio prop shadows across the table on detailed tiers.
+  keyLight.shadow.penumbra = shadows && next.detailed ? { angle: 1.2, samples: 12, maxRadius: 0.4 } : null;
   if (next.detailed) {
     if (!envTex) {
       try { const envRoom = new RoomEnvironment(renderer); envRoom.position.y = 0; /* the page's three (pre-r183) builds the room at the origin */ envTex = new PMREMGenerator(renderer).fromScene(envRoom, 0.04).texture; }

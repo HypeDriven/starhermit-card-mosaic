@@ -20,6 +20,7 @@
 
 import { mergeProgress, mergeAchievements, mergeBoards, DEFAULT_PROGRESS } from './storage.js';
 import { THEMES } from './themes.js';
+import { normalizeBookmarks } from './library.js';
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -28,7 +29,8 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 export function normalize(doc) {
   const d = obj(doc) || {};
   const progress = { ...clone(DEFAULT_PROGRESS), ...(obj(d.progress) || {}) };
-  for (const k of ['journey', 'lessons', 'dailies', 'challenges']) if (!obj(progress[k])) progress[k] = {};
+  for (const k of ['journey', 'lessons', 'dailies', 'challenges', 'dailyTasks', 'monthly', 'monthMarks']) if (!obj(progress[k])) progress[k] = {};
+  progress.bookmarks = normalizeBookmarks(progress.bookmarks);
   const ach = obj(d.achievements) || {};
   const boards = obj(d.boards) || {};
   return {
@@ -79,6 +81,7 @@ export const GAME_SETTINGS = {
   leftHanded: bool,
   holdToConfirm: bool,
   timingAssist: bool,
+  practiceTimer: bool,
   haptics: bool,
   captions: bool,
   profileName: (v) => typeof v === 'string' && v.length <= 24,
@@ -86,7 +89,7 @@ export const GAME_SETTINGS = {
 export const GAME_SETTING_KEYS = Object.keys(GAME_SETTINGS);
 export const DEFAULT_GAME_SETTINGS = Object.freeze({
   theme: 'studio', cvd: false, leftHanded: false, holdToConfirm: false, timingAssist: false,
-  haptics: true, captions: true, profileName: '',
+  haptics: true, captions: true, practiceTimer: false, profileName: '',
 });
 /** The per-player settings keys the browser build wrote (its SYNCED_SETTINGS groups). */
 export const BROWSER_SETTING_KEYS = ['audio', 'graphics', 'access', 'privacy'];

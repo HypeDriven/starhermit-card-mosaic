@@ -6,10 +6,8 @@
 // TABLE / BUDGETS) keyed by the level's quality tier, with the dust motes
 // scaled within the tier by the level's particle budget against the tier's
 // anchor level (quantum, molecular, terrestrial, galactic), at most twice.
-// The runtime owns what the old Graphics panel did besides: Auto and the
-// level choice, render scale and the pixel-ratio cap, adaptive resolution and
-// the frame-rate limit and readout. The per-category overrides of the old
-// panel are not offered (the runtime's Options choose a level).
+// The runtime owns Auto and Custom. The base level drives the game’s art, and
+// the runtime applies the player’s Custom effect and resolution settings.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

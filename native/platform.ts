@@ -94,7 +94,7 @@ export function flush(): void { void saves.flush().catch(() => undefined); }
 // --- the game's settings -------------------------------------------------------------------
 export interface Settings {
   theme: string; cvd: boolean; leftHanded: boolean; holdToConfirm: boolean; timingAssist: boolean;
-  haptics: boolean; captions: boolean; profileName: string; [key: string]: unknown;
+  haptics: boolean; captions: boolean; practiceTimer: boolean; profileName: string; [key: string]: unknown;
 }
 export const settings: Settings = { ...M.DEFAULT_GAME_SETTINGS };
 const settingsListeners = new Set<() => void>();

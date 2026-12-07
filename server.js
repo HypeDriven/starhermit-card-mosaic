@@ -11,17 +11,21 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { SCORE, compareResults } from './js/rules.js';
-import { CONTENT_VERSION, dailyKey, dailyContent, journeyContent, challengeContent, practiceContent } from './js/content.js';
+import {
+  CONTENT_VERSION, DAILY_TASKS, dailyKey, dailyContent, dailyTaskContent, dailyTaskCleared,
+  monthKey, monthlyContent, featuredContentById, journeyContent, challengeContent, practiceContent,
+} from './js/content.js';
 import { Session } from './js/session.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.argv[2]) || 8080;
+const PORT = process.argv[2] === '0' ? 0 : Number(process.argv[2]) || 8080;
 const DATA_DIR = process.env.CARD_MOSAIC_DATA
   ? path.resolve(process.env.CARD_MOSAIC_DATA)
   : path.join(ROOT, '.data');
 
 const BODY_LIMIT = 256 * 1024; // 256KB
 const BOARD_CAP = 500;
+const REPLAY_COMMAND_LIMIT = 4096;
 const SCORE_RATE_LIMIT = 6;      // accepted+attempted submissions per minute per IP
 const SCORE_RATE_WINDOW = 60000;
 
@@ -112,8 +116,14 @@ async function writeJsonFile(file, obj) {
 
 function contentForId(contentId, seedHint) {
   const id = String(contentId || '');
+  if (id.length > 120) return null;
+  const featured = featuredContentById(id);
+  if (featured) return featured;
   let m;
-  if ((m = id.match(/^daily-(\d{4}-\d{2}-\d{2})$/))) return dailyContent(m[1]);
+  if ((m = id.match(/^daily-(\d{4}-\d{2}-\d{2})$/))) {
+    const ms = Date.parse(m[1] + 'T00:00:00Z');
+    return ms >= 0 && dailyKey(new Date(ms)) === m[1] ? dailyContent(m[1]) : null;
+  }
   if ((m = id.match(/^journey-(\d+)$/))) return journeyContent(Number(m[1]) - 1);
   if ((m = id.match(/^challenge-([a-z0-9]+)-(.+)$/))) return challengeContent(m[1], m[2]);
   if ((m = id.match(/^practice-([a-z0-9]+)-(.+)$/))) return practiceContent(m[1], m[2]);
@@ -123,15 +133,47 @@ function contentForId(contentId, seedHint) {
 }
 
 /** Theoretical maximum total score for a content doc. */
-function maxPossibleScore(content) {
+function maxPossibleScore(content, scoreBonuses) {
   const { w, h } = content.grid;
   const cells = w * h;
   const adjacencies = (w - 1) * h + w * (h - 1);
   const matched = adjacencies * SCORE.PER_MATCHED_EDGE;
-  const locks = cells * SCORE.PER_LOCK;
+  const lockable = content.mechanics.lock ? cells : 0;
+  const locks = lockable * SCORE.PER_LOCK;
   const completion = SCORE.COMPLETION_BASE + SCORE.COMPLETION_PER_CELL * cells;
-  const timeBonus = content.goals.timeLimitMs ? Math.floor(content.goals.timeLimitMs / 1000) : 0;
-  return matched + locks + completion + timeBonus;
+  const par = content.goals.timerVisible === false ? 0 : content.goals.scoreParMs ?? content.goals.timeLimitMs ?? 0;
+  const timeBonus = Math.floor(par / 1000);
+  const bonuses = scoreBonuses
+    ? SCORE.NO_HELP_BONUS + SCORE.LOCK_CHAIN_STEP * lockable * (lockable - 1) / 2 : 0;
+  return matched + locks + completion + timeBonus + bonuses;
+}
+
+function modeFor(content) {
+  if (content.featured) return content.featured.kind;
+  if (content.shareCode) return 'practice';
+  return content.contentId.split('-', 1)[0];
+}
+
+const boardWrites = new Map();
+async function addBoardResult(file, board, record) {
+  const preceding = boardWrites.get(file) ?? Promise.resolve();
+  const active = preceding.catch(() => {}).then(async () => {
+    const doc = await readJsonFile(file, { board, entries: [] });
+    if (!doc.entries.some(e => e.player === record.player && e.result.sessionId === record.result.sessionId)) {
+      doc.entries.push(record);
+      doc.entries.sort((a, b) => compareResults(a.result, b.result));
+      doc.entries = doc.entries.slice(0, BOARD_CAP);
+      await writeJsonFile(file, doc);
+    }
+    const rank = doc.entries.findIndex(e => e.player === record.player && e.result.sessionId === record.result.sessionId);
+    return { rank: rank >= 0 ? rank + 1 : null, total: doc.entries.length };
+  });
+  boardWrites.set(file, active);
+  try {
+    return await active;
+  } finally {
+    if (boardWrites.get(file) === active) boardWrites.delete(file);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +246,9 @@ async function handleScores(req, res) {
   if (!result || typeof result !== 'object' || !replay || typeof replay !== 'object') {
     return sendError(res, 400, 'missing-result-or-replay');
   }
+  if (!Array.isArray(replay.commands) || replay.commands.length > REPLAY_COMMAND_LIMIT) {
+    return sendError(res, 400, 'invalid-replay-commands');
+  }
 
   // content version must match what this server serves
   if (result.contentVersion !== CONTENT_VERSION || replay.contentVersion !== CONTENT_VERSION) {
@@ -213,6 +258,7 @@ async function handleScores(req, res) {
   // regenerate content from the claimed id — we never trust submitted content
   const content = contentForId(result.contentId, result.seed);
   if (!content) return sendError(res, 400, 'unknown-content-id');
+  if (content.mechanics.studio) return sendError(res, 400, 'unranked-studio');
   if (replay.contentId !== content.contentId || result.contentId !== content.contentId) {
     return sendError(res, 400, 'content-id-mismatch');
   }
@@ -221,15 +267,29 @@ async function handleScores(req, res) {
   if (board !== result.contentId) {
     return sendError(res, 400, 'board-content-mismatch');
   }
+  const featured = content.featured;
+  if ((featured?.kind === 'daily' && featured.dateKey !== dailyKey()) ||
+      (featured?.kind === 'monthly' && featured.monthKey !== monthKey())) {
+    return sendError(res, 400, 'content-window-closed');
+  }
+  const scoreBonuses = content.goals.scoreBonuses === true || replay.scoreBonuses === true;
+  const mode = modeFor(content);
+  if (scoreBonuses && (replay.mode !== mode || result.mode !== mode)) return sendError(res, 400, 'mode-mismatch');
+  if (((scoreBonuses || result.seed != null) && result.seed !== content.seed) ||
+      ((scoreBonuses || replay.seed != null) && replay.seed !== content.seed)) {
+    return sendError(res, 400, 'seed-mismatch');
+  }
   // a malformed score is a bad request, not a server fault
-  if (!result.score || typeof result.score !== 'object' || typeof result.score.total !== 'number') {
+  if (!result.score || typeof result.score !== 'object' || !Number.isSafeInteger(result.score.total)) {
     return sendError(res, 400, 'missing-score');
   }
 
   // replay the command log through the real session pipeline
   let recomputed;
   try {
-    recomputed = Session.replay(content, replay);
+    // The board's mode determines its assists. Replay metadata can record use,
+    // but must not grant an assist that the actual board does not allow.
+    recomputed = Session.replay(content, { ...replay, ...(scoreBonuses ? { mode } : {}), assistOptions: undefined });
   } catch {
     return sendError(res, 400, 'replay-failed');
   }
@@ -239,29 +299,29 @@ async function handleScores(req, res) {
 
   // plausibility
   const r = recomputed.result;
+  if (featured?.kind === 'daily' && !dailyTaskCleared(content, r)) {
+    return sendError(res, 400, 'daily-goal-incomplete');
+  }
   if (!(r.elapsedMs >= 3000)) return sendError(res, 400, 'implausible-elapsed');
   if (!(r.movesUsed <= 10000)) return sendError(res, 400, 'implausible-moves');
-  if (r.score.total > maxPossibleScore(content)) return sendError(res, 400, 'implausible-score');
+  if (r.score.total > maxPossibleScore(content, scoreBonuses)) return sendError(res, 400, 'implausible-score');
 
   // accept: store, sort with the shared comparator, cap the board
   const file = path.join(DATA_DIR, 'boards', safeName(board) + '.json');
-  const doc = await readJsonFile(file, { board, entries: [] });
-  doc.entries.push({
-    result: r,
+  const replayId = crypto.createHash('sha256').update(JSON.stringify(replay.commands)).digest('hex');
+  const record = {
+    result: { ...r, sessionId: replayId },
     player: playerKey(req),
     playerId: typeof entry.playerId === 'string' ? entry.playerId.slice(0, 64) : '',
     name: typeof entry.name === 'string' ? entry.name.slice(0, 24) : '',
     submittedAt: new Date().toISOString(),
-  });
-  doc.entries.sort((a, b) => compareResults(a.result, b.result));
-  doc.entries = doc.entries.slice(0, BOARD_CAP);
+  };
   try {
-    await writeJsonFile(file, doc);
+    const ranks = await addBoardResult(file, board, record);
+    return sendJson(res, 200, { ok: true, ...ranks });
   } catch {
     return sendError(res, 500, 'store-failed');
   }
-  const rank = doc.entries.findIndex((e) => e.result.sessionId === r.sessionId);
-  sendJson(res, 200, { ok: true, rank: rank >= 0 ? rank + 1 : null, total: doc.entries.length });
 }
 
 async function handleLeaderboards(req, res, url) {
@@ -279,9 +339,19 @@ async function handleLeaderboards(req, res, url) {
 }
 
 function handleDaily(req, res) {
-  const key = dailyKey();
+  const now = new Date();
+  const key = dailyKey(now);
   const content = dailyContent(key);
-  sendJson(res, 200, { key, contentId: content.contentId, seed: content.seed });
+  const tasks = DAILY_TASKS.map(({ id }) => {
+    const { contentId, seed } = dailyTaskContent(key, id);
+    return { id, contentId, seed };
+  });
+  const month = monthKey(now);
+  const monthly = monthlyContent(month);
+  sendJson(res, 200, {
+    key, contentId: content.contentId, seed: content.seed, tasks,
+    monthly: { key: month, contentId: monthly.contentId, seed: monthly.seed },
+  });
 }
 
 async function handleCloudGet(req, res) {
@@ -454,5 +524,5 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Card Mosaic server listening on http://localhost:${PORT} (data: ${DATA_DIR})`);
+  console.log(`Card Mosaic server listening on http://localhost:${server.address().port} (data: ${DATA_DIR})`);
 });

@@ -7,8 +7,10 @@ spec.md
 README.md
 ARCHITECTURE.md
 knownissues.md
+todo.md
 coverart.png
 dist/
+out/
 test-results/
 
 # Monolith locale tables. The game loads assets/l10n/<kind>/<locale>.json.

@@ -7,16 +7,20 @@
 //   - each card has 4 edges [N, E, S, W], each an integer motif 0..palette-1
 //   - a card carries a rotation 0..3 (quarter turns clockwise, applied at render
 //     and match time via effectiveEdges)
-//   - tray slots are stable: every card owns a fixed `slot` index it returns to
+//   - a placed card keeps its reserved tray slot until it is recalled
 //
 // Commands (all carry an optional client-supplied `id` for idempotent dedupe):
 //   { type:'place',      tray, cell }          tray slot -> empty cell
 //   { type:'recall',     cell }                placed, unlocked card -> its tray slot
 //   { type:'swap',       a, b }                exchange two placed, unlocked cards
 //   { type:'rotateTray', tray }                quarter-turn a tray card (rotation mechanic)
+//   { type:'shuffleTray' }                     reshuffle occupied slots, keeping recall space clear
 //   { type:'lock',       cell }                lock a fully-matching placed card (lock mechanic)
 //   { type:'settle',     elapsedMs }           terminal: finalize score & status
 //   { type:'concede',    elapsedMs }           terminal: abandon the round
+
+import { createRng } from './rng.js';
+import { applyStudioCommand, studioLegalCommands, validateStudioCommand } from './studio.js';
 
 export const RULES_VERSION = 1;
 export const SCHEMA_VERSION = 1;
@@ -28,6 +32,8 @@ export const SCORE = Object.freeze({
   COMPLETION_PER_CELL: 5,
   SWAP_PENALTY: 5,
   INVALID_PENALTY: 2,
+  NO_HELP_BONUS: 35,
+  LOCK_CHAIN_STEP: 10,
 });
 
 export const TERMINAL = Object.freeze({
@@ -37,7 +43,7 @@ export const TERMINAL = Object.freeze({
   CONCEDED: 'conceded',
 });
 
-const COMMAND_TYPES = new Set(['place', 'recall', 'swap', 'rotateTray', 'lock', 'settle', 'concede']);
+const COMMAND_TYPES = new Set(['place', 'recall', 'swap', 'rotateTray', 'shuffleTray', 'lock', 'settle', 'concede', 'rotateCell', 'studioOffer']);
 
 // ---------------------------------------------------------------------------
 // canonical serialization + hashing
@@ -149,15 +155,23 @@ export function createInitialState(content) {
       rotation: !!content.mechanics.rotation,
       lock: !!content.mechanics.lock,
       decoys: !!content.mechanics.decoys,
+      ...(content.mechanics.studio === true ? { studio: true } : {}),
     },
     moveLimit: content.goals.moveLimit ?? null,
     timeLimitMs: content.goals.timeLimitMs ?? null,
+    ...(content.goals.timerVisible === false ? { scoreParMs: null }
+      : Number.isSafeInteger(content.goals.scoreParMs) && content.goals.scoreParMs > 0
+        ? { scoreParMs: content.goals.scoreParMs } : {}),
+    ...(content.goals.scoreBonuses === true ? { lockChain: 0 } : {}),
     movesUsed: 0,
     swapsUsed: 0,
     invalidCount: 0,
     lockedCount: 0,
     elapsedMs: 0,
-    score: { matched: 0, locks: 0, completion: 0, swapPenalty: 0, invalidPenalty: 0, timeBonus: 0, total: 0 },
+    score: {
+      matched: 0, locks: 0, completion: 0, swapPenalty: 0, invalidPenalty: 0, timeBonus: 0, total: 0,
+      ...(content.goals.scoreBonuses === true ? { chainBonus: 0, noHelpBonus: 0 } : {}),
+    },
     appliedCommandIds: [],          // bounded dedupe window (last 64)
   };
 }
@@ -218,6 +232,7 @@ export function isSolved(state) {
  */
 export function terminalCondition(state, nowElapsedMs = state.elapsedMs) {
   if (state.status === 'terminal') return state.terminalReason;
+  if (state.mechanics.studio) return null;
   if (isSolved(state)) return TERMINAL.COMPLETE;
   if (state.moveLimit !== null && state.movesUsed >= state.moveLimit) return TERMINAL.MOVES_EXHAUSTED;
   if (state.timeLimitMs !== null && nowElapsedMs >= state.timeLimitMs) return TERMINAL.TIME_UP;
@@ -245,6 +260,10 @@ export function validateCommand(state, cmd) {
     return terminalCondition(state, cmd.elapsedMs ?? state.elapsedMs)
       ? { ok: true }
       : { ok: false, reason: 'not-terminal' };
+  }
+  if (state.mechanics.studio) {
+    const studio = validateStudioCommand(state, cmd);
+    if (studio) return studio;
   }
 
   switch (cmd.type) {
@@ -283,6 +302,9 @@ export function validateCommand(state, cmd) {
       if (state.tray[tray] === null) return { ok: false, reason: 'tray-slot-empty' };
       return { ok: true };
     }
+    case 'shuffleTray':
+      return state.tray.filter(id => id !== null).length >= 2
+        ? { ok: true } : { ok: false, reason: 'not-enough-tray-cards' };
     case 'lock': {
       const { cell } = cmd;
       if (!state.mechanics.lock) return { ok: false, reason: 'lock-disabled' };
@@ -318,7 +340,8 @@ export function refreshScore(state) {
   s.swapPenalty = state.swapsUsed * SCORE.SWAP_PENALTY;
   s.invalidPenalty = state.invalidCount * SCORE.INVALID_PENALTY;
   // completion + timeBonus are assigned by settle; recompute total live
-  s.total = Math.max(0, s.matched + s.locks + s.completion + s.timeBonus - s.swapPenalty - s.invalidPenalty);
+  s.total = Math.max(0, s.matched + s.locks + s.completion + s.timeBonus +
+    (s.chainBonus ?? 0) + (s.noHelpBonus ?? 0) - s.swapPenalty - s.invalidPenalty);
   return a;
 }
 
@@ -342,7 +365,8 @@ export function applyCommand(state, cmd) {
 
   state.tick += 1;
 
-  switch (cmd.type) {
+  if (state.lockChain !== undefined && cmd.type !== 'lock' && cmd.type !== 'settle') state.lockChain = 0;
+  if (!state.mechanics.studio || !applyStudioCommand(state, cmd, events)) switch (cmd.type) {
     case 'place': {
       const id = state.tray[cmd.tray];
       state.tray[cmd.tray] = null;
@@ -374,12 +398,38 @@ export function applyCommand(state, cmd) {
       events.push({ type: 'rotateTray', card: id, tray: cmd.tray, rot: state.cards[id].rot });
       break;
     }
+    case 'shuffleTray': {
+      const slots = [];
+      const cards = [];
+      for (const [slot, id] of state.tray.entries()) {
+        if (id === null) continue;
+        slots.push(slot);
+        cards.push(id);
+      }
+      const shuffled = createRng(`${state.seed}:tray:${state.tick}`).shuffle(cards.slice());
+      if (cards.every((id, index) => id === shuffled[index])) shuffled.push(shuffled.shift());
+      for (const [index, slot] of slots.entries()) {
+        const id = shuffled[index];
+        state.tray[slot] = id;
+        state.cards[id].slot = slot;
+      }
+      events.push({ type: 'shuffleTray' });
+      break;
+    }
     case 'lock': {
       const id = state.cells[cmd.cell];
       state.cards[id].locked = true;
       state.lockedCount += 1;
       state.movesUsed += 1;
-      events.push({ type: 'lock', card: id, cell: cmd.cell });
+      const event = { type: 'lock', card: id, cell: cmd.cell };
+      if (state.lockChain !== undefined) {
+        state.lockChain++;
+        const bonus = (state.lockChain - 1) * SCORE.LOCK_CHAIN_STEP;
+        state.score.chainBonus += bonus;
+        event.chain = state.lockChain;
+        event.chainBonus = bonus;
+      }
+      events.push(event);
       break;
     }
     case 'concede': {
@@ -401,7 +451,8 @@ export function applyCommand(state, cmd) {
         const totalCells = state.grid.w * state.grid.h;
         state.score.completion = SCORE.COMPLETION_BASE + SCORE.COMPLETION_PER_CELL * totalCells;
         // speed component only in timed/par contexts
-        const par = state.timeLimitMs;
+        if (state.score.noHelpBonus !== undefined && cmd.noHelp === true) state.score.noHelpBonus = SCORE.NO_HELP_BONUS;
+        const par = state.scoreParMs === undefined ? state.timeLimitMs : state.scoreParMs;
         if (par && state.elapsedMs < par) {
           state.score.timeBonus = Math.floor((par - state.elapsedMs) / 1000);
         }
@@ -436,6 +487,7 @@ export function quantizeElapsed(ms) {
 export function applyInvalid(state, cmd, reason) {
   state.tick += 1;
   state.invalidCount += 1;
+  if (state.lockChain !== undefined) state.lockChain = 0;
   refreshScore(state);
   return [{ type: 'invalid', reason, command: cmd ? cmd.type : null }];
 }
@@ -450,6 +502,7 @@ export function applyInvalid(state, cmd, reason) {
  */
 export function listLegalCommands(state) {
   if (state.status === 'terminal') return [];
+  if (state.mechanics.studio) return studioLegalCommands(state);
   const out = [];
   for (let t = 0; t < state.tray.length; t++) {
     if (state.tray[t] === null) continue;
@@ -477,6 +530,7 @@ export function listLegalCommands(state) {
       if (validateCommand(state, { type: 'lock', cell: c }).ok) out.push({ type: 'lock', cell: c });
     }
   }
+  if (validateCommand(state, { type: 'shuffleTray' }).ok) out.push({ type: 'shuffleTray' });
   return out;
 }
 

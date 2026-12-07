@@ -157,6 +157,17 @@
         "start": 14
       }
     },
+    ".action-phone": {
+      "padding": {
+        "top": 5,
+        "end": 6,
+        "bottom": 5,
+        "start": 6
+      },
+      "text": {
+        "size": 13.5
+      }
+    },
     ".mode-card": {
       "padding": 16,
       "text": {

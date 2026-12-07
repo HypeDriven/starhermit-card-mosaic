@@ -2,6 +2,9 @@
 // Key prefix cardmosaic.v1. Every record is an envelope {v, data, crc};
 // corrupt or version-mismatched entries read as null (never throw).
 
+import { mergeBookmarks } from './library.js';
+import { isFullMonth } from './content.js';
+
 // JSON round-trip clone (structuredClone is browser-only on the engine).
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -122,6 +125,10 @@ export const DEFAULT_PROGRESS = Object.freeze({
   lessons: {},            // lessonId -> {completed}
   masteryXp: 0,
   dailies: {},            // dateKey -> {score, completed, result}
+  dailyTasks: {},         // dateKey -> task id -> {score, completed}
+  monthly: {},            // monthKey -> {score, completed}
+  monthMarks: {},         // monthKey -> true
+  bookmarks: {},          // bookmark id -> {updatedAt, content}
   challenges: {},         // challengeId -> {bestScore, completed}
   sessionsPlayed: 0,
   streak: { lastDailyKey: null, count: 0 },
@@ -136,12 +143,14 @@ export function loadProgress() {
 }
 export function saveProgress(p) { writeRecord('progress', p); }
 
-// Journey stars: 1 complete, +1 at/below par moves, +1 at/below par time
+// Journey stars: 1 complete, +1 at/below par moves (counting undos), +1 at/below par time with no hints/undos
 export function journeyStars(result, par) {
   if (!result || result.terminalReason !== 'complete') return 0;
   let stars = 1;
-  if (result.movesUsed <= par.moves) stars++;
-  if (result.elapsedMs <= par.ms) stars++;
+  const undos = result.assists?.undos ?? 0;
+  const hints = result.assists?.hints ?? 0;
+  if (result.movesUsed + undos <= par.moves) stars++;
+  if ((par.ms == null || result.elapsedMs <= par.ms) && hints === 0 && undos === 0) stars++;
   return stars;
 }
 
@@ -180,6 +189,23 @@ export function mergeProgress(local, remote) {
     const l = a.challenges[id];
     a.challenges[id] = !l ? r : { bestScore: Math.max(l.bestScore || 0, r.bestScore || 0), completed: !!(l.completed || r.completed) };
   }
+  const mergeResult = (x, y) => ({
+    score: Math.max(x?.score || 0, y?.score || 0),
+    completed: !!(x?.completed || y?.completed),
+  });
+  a.dailyTasks ??= {};
+  a.monthly ??= {};
+  a.monthMarks ??= {};
+  for (const [date, tasks] of Object.entries(b.dailyTasks || {})) {
+    const day = a.dailyTasks[date] || (a.dailyTasks[date] = {});
+    for (const [id, task] of Object.entries(tasks || {})) day[id] = mergeResult(day[id], task);
+  }
+  for (const [month, record] of Object.entries(b.monthly || {})) a.monthly[month] = mergeResult(a.monthly[month], record);
+  for (const [month, earned] of Object.entries(b.monthMarks || {})) if (earned === true) a.monthMarks[month] = true;
+  for (const month of new Set(Object.keys(a.dailyTasks).map(day => day.slice(0, 7)))) {
+    if (!a.monthMarks[month] && isFullMonth(month, a.dailyTasks)) a.monthMarks[month] = true;
+  }
+  a.bookmarks = mergeBookmarks(a.bookmarks, b.bookmarks);
   a.masteryXp = Math.max(a.masteryXp || 0, b.masteryXp || 0);
   a.sessionsPlayed = Math.max(a.sessionsPlayed || 0, b.sessionsPlayed || 0);
   if (b.streak && (b.streak.count || 0) > ((a.streak && a.streak.count) || 0)) a.streak = { ...b.streak };

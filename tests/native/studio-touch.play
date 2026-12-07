@@ -1,0 +1,55 @@
+# viewport 390x844
+until 350 =Play
+frames 30
+touch =Open Studio
+until 120 =Start
+frames 25
+touch =Start
+until 150 0/36 placed
+frames 40
+save studio-empty
+touch Row 1 column 1,
+frames 12
+touch Tray slot 4,
+frames 12
+touch =Rotate
+frames 12
+save studio-tray-rotated
+touch Row 1 column 1,
+until 60 1/36 placed
+touch Row 1 column 1,
+frames 12
+touch =Rotate
+frames 20
+save studio-rotate
+touch Row 1 column 2,
+frames 12
+touch Tray slot 1,
+frames 12
+touch Row 1 column 2,
+until 60 2/36 placed
+frames 20
+save studio-matched
+touch Row 1 column 1,
+frames 12
+save studio-selected-to-recall
+touch =Recall
+until 60 1/36 placed
+frames 8
+touch =Undo
+until 60 2/36 placed
+frames 12
+save studio-restored
+touch =Pause
+until 60 =Paused
+frames 18
+touch =Leave round
+until 120 Leave round?
+frames 20
+touch =Leave
+until 160 =Resume saved round
+frames 20
+touch =Resume saved round
+until 120 2/36 placed
+frames 20
+save studio-resumed

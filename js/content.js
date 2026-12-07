@@ -2,8 +2,8 @@
 // challenge, challenges, lessons, and offline validators.
 // Pure ES module; deterministic from (contentId, seed, params).
 
-import { createRng } from './rng.js';
-import { createInitialState, validateCommand, applyCommand, isSolved, analyzeBoard, neighbors, hashState, cloneState, refreshScore } from './rules.js';
+import { createRng, hashString } from './rng.js';
+import { createInitialState, validateCommand, applyCommand, isSolved, hashState, refreshScore, TERMINAL } from './rules.js';
 
 export const CONTENT_VERSION = 1;
 
@@ -40,6 +40,7 @@ export const THEMES = Object.freeze([
  *   rotation (bool), lock (bool), decoys (int),
  *   moveLimit (int|null), timeLimitMs (int|null),
  *   prelocked (int),                  // cards placed & locked at start
+ *   scoreBonuses?, scoreTarget?, noHints?, timerVisible?,
  *   theme (string), tutorial (bool)
  * }
  *
@@ -125,6 +126,7 @@ export function generatePuzzle(contentId, seed, params) {
   }
 
   const moveLimit = params.moveLimit ?? null;
+  const parMs = Math.max(30000, removed * 9000);
   const doc = {
     version: CONTENT_VERSION,
     contentId,
@@ -135,11 +137,16 @@ export function generatePuzzle(contentId, seed, params) {
     goals: {
       moveLimit,
       timeLimitMs: params.timeLimitMs ?? null,
-      // par: place each lifted card once + expected rotations/corrections
+      // par: tight move target rewarding clean placements with minimal slack
       par: {
-        moves: removed + Math.ceil(removed * 0.5),
-        ms: Math.max(30000, removed * 9000),
+        moves: removed + Math.floor(removed / 4),
+        ms: params.timerVisible === false ? null : parMs,
       },
+      ...(params.scoreBonuses ? { scoreBonuses: true } : {}),
+      ...(params.scoreTarget ? { scoreTarget: params.scoreTarget } : {}),
+      ...(params.noHints ? { noHints: true } : {}),
+      ...(typeof params.timerVisible === 'boolean' ? { timerVisible: params.timerVisible } : {}),
+      ...(params.timerVisible ? { scoreParMs: parMs } : {}),
     },
     theme: params.theme || 'studio',
     tutorial: !!params.tutorial,
@@ -185,6 +192,17 @@ export function validateContent(doc) {
     for (const e of c.edges) if (!(e >= 0 && e < doc.palette)) errors.push('edge-out-of-palette:' + c.id);
     if (c.cell >= 0) { if (c.cell >= w * h || cellSeen.has(c.cell)) errors.push('bad-cell:' + c.id); cellSeen.add(c.cell); }
     if (c.slot >= 0) { if (c.slot >= doc.traySize || slotSeen.has(c.slot)) errors.push('bad-slot:' + c.id); slotSeen.add(c.slot); }
+  }
+  if (doc.mechanics.studio) {
+    if (cellSeen.size || Object.keys(doc.solution).length || doc.prelocked?.length) errors.push('studio-board-must-start-empty');
+    const validSupply = doc.traySize === 4 && doc.cards.length === doc.traySize && slotSeen.size === doc.traySize
+      && new Set(doc.cards.map((card) => card.id)).size === doc.traySize
+      && doc.cards.every((card) => card.cell === -1 && Number.isInteger(card.slot)
+        && card.edges.length === 4 && card.edges.every(Number.isInteger));
+    if (!validSupply) errors.push('studio-supply-invalid');
+    if (!doc.mechanics.rotation || doc.mechanics.lock) errors.push('studio-mechanics-invalid');
+    if (doc.goals.moveLimit !== null || doc.goals.timeLimitMs !== null) errors.push('studio-limits-invalid');
+    return { ok: errors.length === 0, errors, solutionHash: errors.length === 0 ? hashState(instantiate(doc)) : null };
   }
   // Reachability: replay the solution through the real command pipeline.
   const state = instantiate(doc);
@@ -350,6 +368,91 @@ export function dailyContent(dateKey = dailyKey()) {
   return generatePuzzle('daily-' + dateKey, 'cm-daily-' + dateKey, { ...p, theme, prelocked: p.prelocked || 0 });
 }
 
+// The original daily remains available to replay files. New daily tasks use
+// their own IDs and seeds, shared by every player on the same UTC date.
+export const DAILY_TASKS = Object.freeze([
+  { id: 'fit', name: 'Daily Fit', description: 'Match every edge to finish the mosaic.',
+    params: { w: 3, h: 3, palette: 3, removed: 4, rotation: false, lock: false, decoys: 0 } },
+  { id: 'clean', name: 'No Hints', description: 'Complete this mosaic without using a hint.',
+    params: { w: 4, h: 3, palette: 4, removed: 5, rotation: true, lock: false, decoys: 0, noHints: true } },
+  { id: 'clock', name: 'Beat the Clock', description: 'Finish before time runs out.',
+    params: { w: 4, h: 3, palette: 4, removed: 5, rotation: true, lock: false, decoys: 0, timeLimitMs: 75000 } },
+  { id: 'score', name: 'Score Target', description: 'Complete the board and reach {score} points. Chain locks for a bonus.',
+    params: { w: 4, h: 3, palette: 4, removed: 6, rotation: false, lock: true, decoys: 0, scoreTarget: 400 } },
+  { id: 'decoys', name: 'Extra Decoys', description: 'Find the right cards in a tray with extra decoys.',
+    params: { w: 4, h: 4, palette: 5, removed: 7, rotation: true, lock: false, decoys: 5 } },
+]);
+
+function validDateKey(key) {
+  if (typeof key !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  const ms = Date.parse(key + 'T00:00:00Z');
+  return Number.isFinite(ms) && dailyKey(new Date(ms)) === key;
+}
+
+export function dailyTaskContent(dateKey, taskId) {
+  const task = DAILY_TASKS.find((item) => item.id === taskId);
+  if (!task || !validDateKey(dateKey)) return null;
+  const id = 'daily-task-' + dateKey + '-' + taskId;
+  const theme = THEMES[hashString(id) % THEMES.length].id;
+  return {
+    ...generatePuzzle(id, 'cm-' + id, { ...task.params, theme, scoreBonuses: true }),
+    featured: { kind: 'daily', dateKey, taskId },
+  };
+}
+
+/** A clear must also satisfy the optional task-specific requirement. */
+export function dailyTaskCleared(content, result) {
+  if (!result || result.terminalReason !== TERMINAL.COMPLETE) return false;
+  const goals = content.goals;
+  if (goals.noHints && (result.assists?.hints ?? 0) > 0) return false;
+  if (goals.scoreTarget && result.score.total < goals.scoreTarget) return false;
+  return !goals.timeLimitMs || result.elapsedMs < goals.timeLimitMs;
+}
+
+export function monthKey(date = new Date()) {
+  return dailyKey(date).slice(0, 7);
+}
+
+export function daysInMonth(key) {
+  if (typeof key !== 'string' || !/^\d{4}-\d{2}$/.test(key) || !validDateKey(key + '-01')) return 0;
+  const first = new Date(key + '-01T00:00:00Z');
+  first.setUTCMonth(first.getUTCMonth() + 1);
+  first.setUTCDate(0);
+  return first.getUTCDate();
+}
+
+export function completedMonthDays(key, cleared) {
+  let completed = 0;
+  const days = daysInMonth(key);
+  for (let n = 1; n <= days; n++) {
+    const date = key + '-' + String(n).padStart(2, '0');
+    const tasks = cleared?.[date];
+    if (DAILY_TASKS.every(({ id }) => tasks?.[id] === true || tasks?.[id]?.completed === true)) completed++;
+  }
+  return completed;
+}
+
+export function isFullMonth(key, cleared) {
+  const days = daysInMonth(key);
+  return days > 0 && completedMonthDays(key, cleared) === days;
+}
+
+export function monthlyContent(key = monthKey()) {
+  if (!daysInMonth(key)) return null;
+  const id = 'monthly-' + key;
+  const variant = createRng(id).fork('monthly-parameters');
+  const w = variant.intRange(5, 6);
+  const h = 5;
+  const theme = variant.pick(THEMES).id;
+  return {
+    ...generatePuzzle(id, 'cm-' + id, {
+      w, h, palette: variant.intRange(5, 7), removed: variant.intRange(12, w * h - 7),
+      prelocked: 2, rotation: true, lock: true, decoys: variant.intRange(2, 4), theme, scoreBonuses: true,
+    }),
+    featured: { kind: 'monthly', monthKey: key },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Practice difficulties
 // ---------------------------------------------------------------------------
@@ -361,9 +464,105 @@ export const PRACTICE_DIFFICULTIES = Object.freeze([
   { id: 'master', name: 'Master', params: { w: 5, h: 5, palette: 6, removed: 14, rotation: true, lock: true, decoys: 2, prelocked: 2 } },
 ]);
 
-export function practiceContent(difficultyId, seedString) {
+/** @param {{ timed?: boolean }} [options] */
+export function practiceContent(difficultyId, seedString, options) {
   const d = PRACTICE_DIFFICULTIES.find((x) => x.id === difficultyId) || PRACTICE_DIFFICULTIES[0];
-  return generatePuzzle('practice-' + d.id + '-' + seedString, 'cm-practice-' + seedString, d.params);
+  const timer = options?.timed;
+  const timing = typeof timer === 'boolean' ? (timer ? 'timed-' : 'untimed-') : '';
+  const params = timing ? { ...d.params, scoreBonuses: true, timerVisible: timer } : d.params;
+  return generatePuzzle('practice-' + timing + d.id + '-' + seedString, 'cm-practice-' + seedString, params);
+}
+
+// ---------------------------------------------------------------------------
+// Shareable custom boards and a reusable supply for open studio
+// ---------------------------------------------------------------------------
+
+export const CUSTOM_RULE_LIMITS = Object.freeze({
+  width: Object.freeze({ min: 2, max: 8 }),
+  height: Object.freeze({ min: 2, max: 8 }),
+  motifs: Object.freeze({ min: 2, max: MOTIFS.length }),
+  decoys: Object.freeze({ min: 0, max: 12 }),
+});
+
+export const DEFAULT_CUSTOM_RULES = Object.freeze({
+  width: 4, height: 4, motifs: 5, decoys: 2, rotation: true, seed: 0,
+});
+
+export function encodeCustomRules(rules) {
+  if (!rules || typeof rules.rotation !== 'boolean' || !Number.isInteger(rules.seed) || rules.seed < 0 || rules.seed > 0xffffffff) return null;
+  for (const [key, { min, max }] of Object.entries(CUSTOM_RULE_LIMITS)) {
+    const value = rules[key];
+    if (!Number.isInteger(value) || value < min || value > max) return null;
+  }
+  const { width, height, motifs, decoys, rotation, seed } = rules;
+  const payload = `CM1-${width}${height}${motifs}-${decoys}-${rotation ? 'R' : 'F'}-${seed.toString(16).toUpperCase().padStart(8, '0')}`;
+  const check = hashString(payload).toString(16).toUpperCase().padStart(8, '0').slice(-4);
+  return payload + '-' + check;
+}
+
+export function decodeCustomRules(code) {
+  if (typeof code !== 'string') return null;
+  const normalized = code.trim().toUpperCase();
+  const match = /^CM1-(\d)(\d)(\d)-(\d{1,2})-([RF])-([\dA-F]{8})-[\dA-F]{4}$/.exec(normalized);
+  if (!match) return null;
+  const [, w, h, motifs, decoys, rotation, seed] = match;
+  const rules = { width: Number(w), height: Number(h), motifs: Number(motifs), decoys: Number(decoys), rotation: rotation === 'R', seed: Number.parseInt(seed, 16) };
+  return encodeCustomRules(rules) === normalized ? rules : null;
+}
+
+export function customContent(code) {
+  const rules = decodeCustomRules(code);
+  if (!rules) return null;
+  const canonical = encodeCustomRules(rules);
+  const { width: w, height: h, motifs: palette, rotation, decoys } = rules;
+  const removed = Math.min(16, Math.ceil(w * h * 0.55));
+  return {
+    ...generatePuzzle('custom-' + canonical, 'cm-custom-' + canonical, {
+      w, h, palette, rotation, decoys, lock: true, removed, scoreBonuses: true,
+    }),
+    shareCode: canonical,
+  };
+}
+
+export function openStudioContent(seed) {
+  const id = 'studio-' + seed;
+  const fullSeed = 'cm-' + id;
+  const rng = createRng(fullSeed).fork('starter-supply');
+  const palette = 6;
+  return {
+    version: CONTENT_VERSION,
+    contentId: id,
+    seed: fullSeed,
+    grid: { w: 6, h: 6 },
+    palette,
+    mechanics: { studio: true, rotation: true, lock: false, decoys: false },
+    goals: { moveLimit: null, timeLimitMs: null, timerVisible: false, par: { moves: null, ms: null } },
+    theme: 'studio',
+    tutorial: false,
+    cards: Array.from({ length: 4 }, (_, slot) => ({
+      id: 's' + slot, edges: Array.from({ length: 4 }, () => rng.int(palette)), cell: -1, slot,
+    })),
+    traySize: 4,
+    initialRotations: {},
+    solution: {},
+    prelocked: [],
+  };
+}
+
+/** Recreate a featured round from a saved or replayed content ID. */
+export function featuredContentById(id) {
+  if (typeof id !== 'string') return null;
+  let match = /^daily-task-(\d{4}-\d{2}-\d{2})-([a-z]+)$/.exec(id);
+  if (match) return dailyTaskContent(match[1], match[2]);
+  match = /^monthly-(\d{4}-\d{2})$/.exec(id);
+  if (match) return monthlyContent(match[1]);
+  match = /^practice-(timed|untimed)-([a-z]+)-(.+)$/.exec(id);
+  if (match && PRACTICE_DIFFICULTIES.some(({ id: difficulty }) => difficulty === match[2])) {
+    return practiceContent(match[2], match[3], { timed: match[1] === 'timed' });
+  }
+  if (id.startsWith('custom-')) return customContent(id.slice(7));
+  if (id.startsWith('studio-') && id.length > 7) return openStudioContent(id.slice(7));
+  return null;
 }
 
 // ---------------------------------------------------------------------------

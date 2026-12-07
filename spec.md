@@ -9,7 +9,7 @@
 | Genre | Single-player edge-matching placement puzzle; perfect information, deterministic, seeded |
 | Players | 1. Asynchronous comparison through the StarHermit `high-score` leaderboard when signed in; local boards always |
 | Session | 20 s (Learn lesson) to ~8 min (6×5 mastery stage or Grand Table); Daily ≈5 min |
-| Platforms | A StarHermit engine script game (engine 1.55.0, host API 1.55): played natively by the StarHermit client and in desktop and mobile browsers by the engine's web runtime, from one package |
+| Platforms | A StarHermit engine script game (engine 1.58.0, host API 1.58): played natively by the StarHermit client and in desktop and mobile browsers by the engine's web runtime, from one package |
 | Rendering | `starhermit:scene` draws the studio table, props and lighting; `starhermit:ui` draws the felt board (the input surface), HUD and every screen over it |
 | Versions | `BUILD_VERSION 1.0.0` (`js/session.js`), `CONTENT_VERSION 1`, `RULES_VERSION 1`, `REPLAY_SCHEMA 1`, save schema 1 |
 
@@ -17,7 +17,7 @@ File map (everything that ships or tests the game):
 
 | Path | Owns |
 |---|---|
-| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `control.*` keys and `engine.gamepad.*` buttons per action |
+| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, capabilities `platform,storage,clipboard`, `control.*` keys and `engine.gamepad.*` buttons per action |
 | `index.html`, `starhermit-files.json` | The engine's web loader and the package's file index, written by `npm run package` (never edited by hand) |
 | `native/main.ts` | Entry: phase machine, fixed-step play clock, selection, command pipeline, lessons, outcomes, achievements, local boards, snapshot, leaderboard posting, input routing, lifecycle |
 | `native/screens.ts` | Top bar, play layout (rails, drawers, action bar), every screen and overlay, toasts, captions, drawn glyphs |
@@ -59,9 +59,9 @@ The fantasy is a slow morning at a studio card table: walnut, green felt, cream 
 
 **Target player.** Someone who likes tile-matching and jigsaw logic in five-minute sittings, plays on a phone as often as a laptop, and wants a daily puzzle to compare with friends without a clock breathing down their neck.
 
-**First 60 seconds.** Title → **Play** (the one large button) → six mode cards, each stating duration, player count, assists and a Ranked/Casual badge. A new player picking **Learn** gets "First Placement": a 2×2 board with one loose card; the HUD lesson line says "Select the tray card, then place it in the glowing empty cell", the legal cell glows yellow, and the round completes on that single placement with the completion chime. Picking **Journey** instead opens Chapter 1 with only Stage 1 unlocked (3×3, three loose cards, three motifs, no rotation); the Objective rail reads "Complete the mosaic — fill 3 of 9 cells", every edge that agrees draws a green link bar, and the first correct placement fires the match bell. Each later mechanic arrives in its own lesson or chapter: rotation (Chapter 2 / "Quarter Turns"), locking and decoys (Chapter 3 / "Locking In", "The Impostor"), move and time limits (Chapter 4). Help is one tap away on the title, in the pause menu, and as static rule cards.
+**First 60 seconds.** Title → **Play** (the one large button; for a brand-new profile with no lessons, journey stages or rounds played it starts Journey Stage 1 directly, and afterwards it opens the mode grid) → mode cards, each stating duration, player count, assists and a Ranked/Casual badge. Journey Stage 1 opens a 3×3 board with three loose cards in a recessed tray well, three motifs rendered on tapered color-coded mosaic channels that visually link across touching cards, no rotation, a persistent one-line edge-matching tip, stage name in the top bar, live projected stars (requiring par moves including undos, par time, and no hints/undos for 3 stars), par targets, and a live clock; hovering or focusing an empty legal cell while holding a tray card shows a translucent card preview with live green/coral edge-compatibility bars; every edge that agrees draws a green rim bar, every mismatched edge draws a coral bar, only mechanics active on that board appear in the action bar (plus quick Restart and `1`–`9` tray slot badges/shortcuts), hints display persistently on the HUD while pulsing one concrete fitting tray card and cell, and completing the mosaic floats a compact non-scrolling results card directly over the finished mosaic after 300 ms (or immediately on confirm) with transparent assist counts. A player picking **Learn** gets six short guided lessons starting with "First Placement". Each later mechanic arrives in its own lesson or chapter: rotation (Chapter 2 / "Quarter Turns"), locking and decoys (Chapter 3 / "Locking In", "The Impostor"), move and time limits (Chapter 4). Help is one tap away on the title, in the pause menu, and as static rule cards.
 
-**Session shape.** A typical sitting is Daily (one board, ranked, undo allowed) or two or three Journey stages. Results always show the six-line score breakdown, par, stars, achievements and a recommended next action ("Next stage" / "Next lesson" / "Play again"). Leaving a round from the pause menu stores it live; the title then offers **Resume saved round**.
+**Session shape.** A typical sitting is one or two Daily tasks or a few Journey stages. Results show the score breakdown and relevant targets. The pause menu can save a round in progress or bookmark a deal for a fresh replay.
 
 **The emotional beat.** The last card. The board's mismatch count reaches zero, the green link bars close the grid, the completion chime resolves to a major chord, the table gives a small nudge, and the results screen opens on the completed-mosaic illustration.
 
@@ -121,14 +121,19 @@ Worked example (golden test): Journey Stage 4 is 3×3 with 6 loose cards. Six pl
 |---|---|---|---|---|---|
 | Learn | 6 lessons, fixed seeds, `tutorial:true` | yes | yes | no | Each step requires a command type (`place`, `recall`, `rotateTray`, `lock`) or `terminal`; the HUD lesson line advances and the hint chime plays per step |
 | Journey | 50 stages, 10 chapters | yes | yes | no | Stars, best score/moves per stage, mastery XP (1, or 3 for mastery stages) |
-| Daily | one puzzle per UTC day | yes | no | yes | Board key `daily-YYYY-MM-DD`; countdown to the next UTC midnight on the title, by the platform's clock (`serverNow()`) when it has answered, else the device's |
-| Practice | 4 presets, fresh random seed each start | yes | yes | no | Casual 3×3/3 motifs/4 loose; Skilled 4×3/4/6 + rotation; Expert 4×4/5/9 + lock, 1 decoy, 1 prelocked; Master 5×5/6/14, 2 decoys, 2 prelocked |
+| Daily | Five shared UTC deals: Daily Fit, No Hints, Beat the Clock, Score Target, Extra Decoys | yes | No Hints task can use a hint at the cost of the clear | yes | Each task has a deterministic date and task ID. Clear all five every day of a UTC month to earn its mark |
+| Monthly | One shared puzzle for the UTC month | yes | no | yes | Uses a separate month seed and best record |
+| Practice | Four presets | yes | yes | no | Timer off hides the clock and drops the time bonus. Timer on tracks elapsed time against a soft par |
+| Custom mosaic | Set width, height, motif and decoy count, and rotation | yes | yes | no | Share a code to reproduce the exact board |
+| Open Studio | 6×6 grid and renewable tray | yes | no | no | Tap an empty cell to see fitting choices. A full board stays editable |
 | Challenge | 5 fixed puzzles (`fixed-<id>` seed) | no | no | yes | Frugal Hands (4×3, 8-move budget), Studio Sprint (4×4, 120 s), Impostors (4×4, 2 decoys), Grand Table (6×5, 15 loose, 3 prelocked), Glasswork (4×4 full lift, 30 moves) |
 | Score chase | — | — | — | — | The mode card opens the leaderboard screen: the StarHermit `high-score` board (Global / Friends), or the local boards (labelled casual) when it cannot be read; it starts no round |
 
 **Journey curve** (`content.js` table `J`). Chapters 1–5 introduce one idea each, then a mastery stage with a full lift: 1 placement (3×3, palettes 3–4), 2 rotation (up to 4×3, palette 5), 3 locking + decoys with 2–3 prelocked anchors (4×4), 4 constraints (move limits 12–34, one 150 s stage), 5 large mosaics (5×4 → 6×5, palette 6, up to 3 decoys). Chapters 6–10 replay the arc one notch harder: +1 column on the two hardest rows of each chapter, +1 palette, +1 loose card, decoys alternate +1, move limits +2, time limits −30 s (floor 60 s). Unlocking: a stage needs the previous stage complete; a chapter's first stage needs the previous chapter's last.
 
-**Daily ladder** (`dailyContent`): `daysSinceEpoch % 7` picks one of seven parameter rows (3×3/3 motifs/4 loose → 4×4 full lift with 2 decoys), theme id `daysSinceEpoch % 5`. The seed is the date, so the puzzle is immutable once published.
+Daily tasks and the Monthly Mosaic use UTC from the platform clock when available. Daily Fit uses a straightforward 3×3, the clock task has 75 seconds, and the score task requires 400 points. Saved boards keep the original seed and settings, and reopen in casual play.
+
+The second consecutive lock is worth 10 extra points, the third 20, and each subsequent lock adds another 10 to that step's bonus. A missed or intervening move breaks the chain. Clearing an assist-enabled round without a hint or undo awards 35 points. Clues outside Learn preserve the cell location.
 
 **Achievements** (`storage.js ACHIEVEMENTS`, unlocked in `native/main.ts applyOutcome`): `first_completion`, `mechanic_mastery` (complete a stage whose content has rotation, lock and decoys), `streak_7` (7 different daily dates completed), `chapter_clear`, `mastery_10`, `long_haul` (50 sessions started). Unlocks are idempotent and live in the game's save (§12).
 
@@ -142,7 +147,7 @@ Selection lives in `native/main.ts` (`round.selectedTray` / `round.selectedCell`
 | Place | focus an empty cell, Enter | click / tap | South | `place` |
 | Select a placed card | Enter on it | click / tap | South | Rotate/Lock/Recall enable as legal |
 | Swap | Enter on a second placed card | click / tap | South | `swap` (−5) |
-| Tray card selected, occupied cell | Enter | click / tap | South | Rejected locally: "That cell already holds a card." (not logged, no penalty) |
+| Tray card selected, occupied cell | Enter | click / tap | South | Records the miss, breaks the lock chain, and leaves the cards in place |
 | Placed card selected, empty cell | Enter | click / tap | South | Toast "Recall the card first, then place it here." + `invalid` cue (not logged) |
 | Rotate / Lock / Recall | `R` / `L` / `Backspace`, `Delete` | action buttons | RightShoulder / LeftShoulder / LeftTrigger | On the current selection |
 | Undo / Hint | `U` / `H` | action buttons | West / North | Where the mode allows |
@@ -161,6 +166,9 @@ Every action is declared in `starhermit.txt` (`control.up/down/left/right/select
 - **Title**: key art, tagline, optional Resume saved round / Discard row, Play, Daily challenge with the countdown to UTC midnight, Journey, Profile, Settings, How to play, Invite a friend (signed in), Sign in with StarHermit (guest), the summary "Journey: n of 50 stages complete · Today's daily: open/done" and the account line. Key art 640 px wide, 560 px on 821–960 px tall windows and 440 px below that; on short landscape screens beside the menu without the tagline.
 - **Choose a mode**: six cards (name, blurb, duration · players · assists, Ranked/Casual badge) in a wrapping grid.
 - **Journey**: ten chapters of stage buttons with drawn stars, "·" or "Locked".
+- **Daily tasks**: five targets, current completion counts, the full-month mark, and a link to Monthly Challenge.
+- **Bookmarks**: saved deals reopen with their original tray and settings.
+- **Custom mosaic**: rule options, a reproducible deal code, and a field to load a shared code.
 - **Lessons**: six buttons with a drawn check when completed.
 - **Set up**: title, rules sentence, expected duration, players, assists, ranked note; Practice lists four difficulties, Challenge five challenges, Daily shows Start.
 - **Play**: left rail (Objective, lesson line, Progress, matched / mismatched / open, live score breakdown with a pop on a new match), the felt panel (board grid + tray), right rail (action bar with key hints, Moves left, Time, Ranked). The top bar's status line mirrors mode · ranked · placed · moves/time · score.
@@ -171,7 +179,7 @@ Every action is declared in `starhermit.txt` (`control.up/down/left/right/select
 - **Profile**: the account's name (signed in) or an editable display name kept on the device, the save's sync line, statistics, six achievements with unlock dates.
 - **Score chase**: Global / Friends toggle, note, ranked rows (the player's highlighted), or the local boards labelled casual.
 
-**Layouts** (by the window's logical size): ≥ 1024 px wide: both rails docked (17 rem / 19 rem), the board centred between them. 700–1023 px: the rails are dialogs behind the top bar's ☰ Goal and Actions ☰ toggles; moves/time under the board. < 700 px portrait: the Goal toggle, the actions one sideways-scrolling row along the bottom with the status above it. Landscape ≤ 540 px tall: the actions a column at the side, the tray beside the grid. When the left rail is not docked, a lesson's current step shows as a banner over the board. The felt panel is at most 600 px wide (92 % of the shorter side), the grid filling it; tray slots 52–84 px (44–64 in landscape), everything shrinking to fit the height. Left-handed swaps the rails. Screens scroll when taller than the window; dialogs scroll inside. The table (render.ts) is framed into the area the rails leave.
+**Layouts** (by the window's logical size): ≥ 1024 px wide: both rails docked (17 rem / 19 rem), the board centred between them. 700–1023 px: the rails are dialogs behind the top bar's ☰ Goal and Actions ☰ toggles; moves/time under the board. < 700 px portrait: the Goal toggle, the actions one sideways-scrolling row along the bottom with the status above it. Landscape ≤ 540 px tall: the actions a column at the side, the tray beside the grid. When the left rail is not docked, a lesson's current step shows as a banner over the board. The felt panel is at most 600 px wide (92 % of the shorter side), the grid filling it; tray slots 52–84 px (up to 120 px on boards of nine cells or fewer) (44–64 in landscape), everything shrinking to fit the height. Left-handed swaps the rails. Screens scroll when taller than the window; dialogs scroll inside. The table (render.ts) is framed into the area the rails leave.
 
 ## 8. Art direction
 
@@ -258,7 +266,7 @@ Nine locales: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it-IT**
 | Save | yes | `saves`: `{ v: 1, progress, achievements, boards }` on the device and in the cloud slot, saved after every outcome; a conflict merges both (journey records at their best, lessons, dailies and challenges, the larger counters, every achievement with its earliest unlock, both local boards). The browser build's slot (`game:card-mosaic`, the JS SDK's zipped `save.json`) shows as foreign: it is read, merged and replaced once (`replaceForeign`) |
 | Settings | yes | The game's own options are `settings` keys (theme, cvd, leftHanded, holdToConfirm, timingAssist, haptics, captions, profileName); the browser build's `graphics` and `access` groups (and the settings in its save) carry them over once, then the legacy keys are removed. Volumes, graphics, reduced motion, contrast, text size and language are the runtime's |
 | Snapshot | yes | The paused or left round (content, command log, mode, stage/lesson context, elapsed) on the device's `storage`, written after every command, on pause, Leave and quit |
-| Leaderboard | yes | Signed in, every finished round except Learn lessons posts its total through `score-script.js` (a practice session carrying `{ type: 'result', scores: { 'high-score': n } }`); results show "Leaderboard rank: #N" / posted / not posted. Score chase reads the board (top 20, friends only on Friends; guests read the id a signed-in run listed) |
+| Leaderboard | yes | Signed-in ranked rounds post their total through `score-script.js`. Daily and Monthly posting requires the active calendar window. Score chase reads the board (top 20, friends only on Friends) |
 | Clock | yes | `serverTime()` at start; the daily's date and countdown use `serverNow()`, else the device's UTC date |
 | Invite | yes | Signed in: **Invite a friend** copies `inviteLink()` (clipboard capability) |
 | Controls | yes | Actions declared in `starhermit.txt`; rebinding in the runtime's Options |
@@ -321,9 +329,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere; detailed graphics tiers enable contact-hardening directional shadows (`shadow.penumbra`) for studio props on the card table. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+Options › Graphics offers Auto and Custom. Auto tunes the base level for the device. Card Mosaic uses that base level for its materials and particle budgets. Custom can reduce the engine effects and adjust resolution.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 

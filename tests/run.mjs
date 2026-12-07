@@ -7,11 +7,15 @@ import { __setFile, __suites } from './helpers.mjs';
 
 const FILES = [
   'rules.test.mjs',
+  'scoring-assists.test.mjs',
+  'studio.test.mjs',
   'content.test.mjs',
   'replay.test.mjs',
   'fuzz.test.mjs',
   'golden.test.mjs',
   'migrate.test.mjs',
+  'library.test.mjs',
+  'server.test.mjs',
   'i18n.test.mjs',
 ];
 

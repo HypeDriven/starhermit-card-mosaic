@@ -20,13 +20,18 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 // slow frames never cost time, and play scripts replay exactly.
 import "./shim.ts";
 import { frame, levelSettings, onFixedUpdate, onQuit, onRender, onResume, onStart, onSuspend, onUpdate, onPreferencesChange, preferences, setFixedRate } from "starhermit:engine";
-import { onAction, vibrate } from "starhermit:input";
+import { onAction, onKey, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, onPlayerChange } from "starhermit:platform";
 import { Session, MODES } from "../js/session.js";
-import { JOURNEY, LESSONS, CHALLENGES, PRACTICE_DIFFICULTIES, journeyContent, lessonContent, dailyContent, dailyKey, practiceContent, challengeContent } from "../js/content.js";
-import { listLegalCommands, TERMINAL, compareResults, quantizeElapsed } from "../js/rules.js";
+import {
+  JOURNEY, LESSONS, CHALLENGES, PRACTICE_DIFFICULTIES, DAILY_TASKS, DEFAULT_CUSTOM_RULES,
+  journeyContent, lessonContent, dailyTaskContent, dailyTaskCleared, dailyKey, practiceContent, challengeContent,
+  monthKey, monthlyContent, isFullMonth, encodeCustomRules, decodeCustomRules, customContent, openStudioContent,
+} from "../js/content.js";
+import { listLegalCommands, TERMINAL, compareResults, quantizeElapsed, neighbors, directionBetween, effectiveEdges } from "../js/rules.js";
 import { journeyStars, unlockAchievement, ACHIEVEMENTS, saveSnapshot, loadSnapshot, clearSnapshot } from "../js/storage.js";
+import { bookmarkKey, saveBookmark, removeBookmark } from "../js/library.js";
 import * as audio from "./audio.ts";
 import { tr, N, onLocaleChange } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -36,23 +41,29 @@ import * as board from "./board.ts";
 import { drawScreens } from "./screens.ts";
 import { applyTheme, initStyles } from "./style.ts";
 
-export type Content = ReturnType<typeof journeyContent> & object;
+type BaseContent = NonNullable<ReturnType<typeof journeyContent>> | ReturnType<typeof openStudioContent>;
+export type Content = BaseContent & {
+  goals: { noHints?: boolean; scoreTarget?: number; timerVisible?: boolean };
+  mechanics: { studio?: boolean };
+};
+export interface BookmarkRecord { updatedAt: number; content: Content | null }
 export type Lesson = (typeof LESSONS)[number];
 export type Mode = keyof typeof MODES;
-export type ScreenName = "title" | "modes" | "journey" | "lessons" | "setup" | "play" | "results" | "help" | "profile" | "boards";
+export type ScreenName = "title" | "modes" | "journey" | "lessons" | "setup" | "play" | "results" | "help" | "profile" | "boards" | "daily" | "bookmarks" | "custom";
 export type OverlayName = "pause" | "settings" | "help" | "confirm" | "drawer-left" | "drawer-right";
 export type Phase = "title" | "active" | "paused" | "resolving" | "results";
-export interface SetupView { mode: Mode; title: () => string; rules: string; duration: string; ranked: boolean; assists: { undo: boolean; hints: boolean }; content: Content | null; list: "difficulties" | "challenges" | null }
+export interface SetupView { mode: Mode; title: () => string; rules: string; duration: string; ranked: boolean; assists: { undo: boolean; hints: boolean }; content: Content | null; list: "difficulties" | "challenges" | null; back?: ScreenName }
 export interface ResultsView {
   result: NonNullable<Session["result"]>; breakdown: { label: string; value: number; total?: boolean }[];
-  par: { moves: number; ms: number }; stars: number; isNewBest: boolean; next: { label: string; action: "next" | "map" | "title" | "retry" };
+  par: Content["goals"]["par"] | null; stars: number; isNewBest: boolean; next: { label: string; action: "next" | "map" | "title" | "retry" | "daily" };
+  timerVisible: boolean; objectiveCleared: boolean | null;
   achievements: string[]; mode: Mode;
   lb: { pending?: boolean; posted?: boolean; rank?: number | null } | null;
 }
 export interface ConfirmView { title: string; message: string; confirm: string; action: "restart" | "concede" | "leave" }
 
 const STEP_MS = 1000 / 60;
-const RESULTS_DELAY_STEPS = 54;     // 900 ms of cosmetic settle before results
+const RESULTS_DELAY_STEPS = 18;     // 300 ms of cosmetic settle before results
 const RESULTS_DELAY_REDUCED = 4;    // 60 ms with reduced motion
 const TIMED_DELAY_STEPS = 18;       // 300 ms after a clock runs out
 
@@ -67,12 +78,14 @@ export const app = {
   settingsTab: 0,
   confirm: null as ConfirmView | null,
   setup: null as SetupView | null,
+  custom: { ...DEFAULT_CUSTOM_RULES } as NonNullable<ReturnType<typeof decodeCustomRules>>,
   results: null as ResultsView | null,
   boards: { scope: "global" as "global" | "friends", loading: false, rows: null as platform.BoardRow[] | null, casual: false },
   caption: null as { text: string; until: number } | null,
   signedOut: false,
   flourishAt: -10,
   scorePulseAt: -10,
+  playBottomInset: 0,
 };
 export let session: Session | null = null;
 export const round = {
@@ -83,6 +96,8 @@ export const round = {
   challengeId: null as string | null,
   difficultyId: null as string | null,
   dailyDateKey: null as string | null,
+  dailyTask: null as string | null,
+  month: null as string | null,
   selectedTray: null as number | null,
   selectedCell: null as number | null,
   hint: null as { cell?: number | null; tray?: number | null; text?: string } | null,
@@ -103,6 +118,7 @@ export function progress(): platform.Doc["progress"] { return platform.getDoc().
 export function achievements(): platform.Doc["achievements"] { return platform.getDoc().achievements; }
 export function localBoards(): platform.Doc["boards"] { return platform.getDoc().boards; }
 export function utcToday(): string { return dailyKey(new Date(platform.nowMs())); }
+export function utcMonth(): string { return monthKey(new Date(platform.nowMs())); }
 export function themeFor(content: { theme?: string } | null | undefined): string {
   const s = settings.theme;
   return !s || s === "auto" ? (content?.theme || "studio") : s;
@@ -117,7 +133,8 @@ export function toast(text: string, kind: "info" | "warn" | "success" = "info"):
   const atTop = app.screen === "results";
   const phone = !(v.width > v.height && v.height <= 540) && v.width < 700;
   ui.toast!(text, {
-    duration: 4.2, announce: false, position: atTop ? "top" : "bottom", offset: atTop ? 0 : app.screen === "play" && phone ? 80 : 56,
+    duration: 4.2, announce: false, position: atTop ? "top" : "bottom",
+    offset: atTop ? 0 : app.screen === "play" && phone && !app.overlays.length ? app.playBottomInset + 36 : 56,
     style: ["toast", ...(kind === "warn" ? ["toast-warn"] : kind === "success" ? ["toast-success"] : [])],
   });
 }
@@ -187,33 +204,110 @@ export function modeSetup(mode: Mode): void {
   switch (mode) {
     case "learn": showScreen("lessons", `lesson-${LESSONS[0]!.id}`); break;
     case "journey": showScreen("journey", "stage-0"); announce(tr("Journey map")); break;
-    case "daily": {
-      round.dailyDateKey = utcToday();
-      const content = dailyContent(round.dailyDateKey) as Content;
-      openSetup({ mode: "daily", title: ((date) => () => tr("Daily Mosaic — {date}", { date }))(round.dailyDateKey), rules: N("One shared seed for everyone today. Complete the mosaic; fewest invalid actions and fastest time break ties."), duration: N("5–10 min"), content, list: null });
-      break;
-    }
+    case "daily": showScreen("daily", "daily-fit"); break;
     case "practice":
       openSetup({ mode: "practice", title: () => tr("Practice"), rules: N("Unranked. Undo and hints allowed. Pick a difficulty."), duration: N("3–15 min"), content: null, list: "difficulties" });
       break;
     case "challenge":
       openSetup({ mode: "challenge", title: () => tr(MODES.challenge.label), rules: N("Constrained goals: move budgets, clocks, and impostor cards."), duration: N("5–10 min"), content: null, list: "challenges" });
       break;
+    case "monthly": openMonthly(); break;
+    case "studio": {
+      const content = openStudioContent(newRoundSeed("studio")) as Content;
+      openSetup({ mode: "studio", title: () => tr("Open Studio"), rules: N("Build and revise a mosaic with an endless tray. Touching edges must match."), duration: N("At your pace"), content, list: null });
+      break;
+    }
     case "score": showScreen("boards"); break;
   }
 }
 function openSetup(v: Omit<SetupView, "ranked" | "assists">): void {
   const m = MODES[v.mode];
-  app.setup = { ...v, ranked: m.ranked, assists: { undo: m.undoAllowed, hints: m.hintAllowed } };
+  app.setup = { ...v, ranked: m.ranked, assists: { undo: m.undoAllowed, hints: m.hintAllowed || !!v.content?.goals.noHints } };
   showScreen("setup", v.list === "difficulties" ? `diff-${PRACTICE_DIFFICULTIES[0]!.id}` : v.list === "challenges" ? `challenge-${CHALLENGES[0]!.id}` : "setup-start");
   announce(tr("Round setup"));
 }
 
+export function openDailyTask(id: string): void {
+  const task = DAILY_TASKS.find(item => item.id === id);
+  const date = utcToday();
+  const content = dailyTaskContent(date, id) as Content | null;
+  if (!task || !content) return;
+  openSetup({ mode: "daily", title: () => tr(task.name), rules: task.description, duration: N("5–10 min"), content, list: null, back: "daily" });
+}
+
+function openMonthly(): void {
+  const month = utcMonth();
+  const content = monthlyContent(month) as Content | null;
+  if (!content) return;
+  openSetup({ mode: "monthly", title: () => tr("Monthly Mosaic — {month}", { month }), rules: N("One shared mosaic for the entire UTC month."), duration: N("5–10 min"), content, list: null });
+}
+
+export function startSetupRound(): void {
+  const setup = app.setup;
+  if (!setup?.content) return;
+  const dailyId = /^daily-task-(\d{4}-\d{2}-\d{2})-([a-z]+)$/.exec(setup.content.contentId);
+  if (dailyId && dailyId[1] !== utcToday()) { modeSetup("daily"); return; }
+  const month = setup.mode === "monthly" ? setup.content.contentId.slice("monthly-".length) : null;
+  if (month && month !== utcMonth()) { openMonthly(); return; }
+  startRound(setup.content, setup.mode, { dailyDateKey: dailyId?.[1], dailyTask: dailyId?.[2], month });
+}
+
+function newRoundSeed(prefix: string): string {
+  return prefix + "-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36);
+}
+
+export function currentBookmark(): boolean {
+  return !!(session && progress().bookmarks[bookmarkKey(session.content)]?.content);
+}
+
+export function bookmarkRound(): void {
+  if (!session || round.mode === "studio" || round.mode === "learn" || currentBookmark()) return;
+  const updated = saveBookmark(progress().bookmarks, session.content, Math.floor(platform.nowMs()));
+  if (!updated) { toast(tr("Your bookmark library is full."), "warn"); return; }
+  progress().bookmarks = updated;
+  platform.persist();
+  toast(tr("Board bookmarked."), "success");
+}
+
+export function forgetBookmark(id: string): void {
+  progress().bookmarks = removeBookmark(progress().bookmarks, id, Math.floor(platform.nowMs()));
+  platform.persist();
+}
+
+export function startBookmark(id: string): void {
+  const content = progress().bookmarks[id]?.content as Content | undefined;
+  if (!content) return;
+  try { startRound(content, "practice"); }
+  catch {
+    forgetBookmark(id);
+    toast(tr("Saved round was corrupted and has been cleared."), "warn");
+  }
+}
+
+export function importCustom(code: string): boolean {
+  const rules = decodeCustomRules(code);
+  if (!rules) { toast(tr("That mosaic code is invalid."), "warn"); return false; }
+  app.custom = rules;
+  return true;
+}
+
+export function currentCustomCode(): string | null { return encodeCustomRules(app.custom); }
+
+export function startCustom(): void {
+  const code = currentCustomCode();
+  const content = code ? customContent(code) as Content | null : null;
+  if (content) startRound(content, "practice");
+}
+
 // ------------------------------------------------------------------ round lifecycle
-interface Extras { lesson?: Lesson | null; stageIndex?: number | null; challengeId?: string | null; difficultyId?: string | null }
+interface Extras {
+  lesson?: Lesson | null; stageIndex?: number | null; challengeId?: string | null; difficultyId?: string | null;
+  dailyDateKey?: string | null; dailyTask?: string | null; month?: string | null;
+}
 export function startRound(content: Content, mode: Mode, extras: Extras = {}): void {
   teardownRound();
-  const s = new Session(content, { mode, lesson: extras.lesson || null });
+  const scoreBonuses = mode !== "learn" && mode !== "studio";
+  const s = new Session(content, { mode, lesson: extras.lesson || null, ...(scoreBonuses ? { scoreBonuses } : {}) });
   session = s;
   round.mode = mode;
   round.lesson = extras.lesson || null;
@@ -221,6 +315,9 @@ export function startRound(content: Content, mode: Mode, extras: Extras = {}): v
   round.stageIndex = extras.stageIndex ?? null;
   round.challengeId = extras.challengeId ?? null;
   round.difficultyId = extras.difficultyId ?? null;
+  round.dailyDateKey = extras.dailyDateKey ?? null;
+  round.dailyTask = extras.dailyTask ?? null;
+  round.month = extras.month ?? null;
   round.selectedTray = null;
   round.selectedCell = null;
   round.hint = null;
@@ -243,10 +340,11 @@ function enterRound(content: Content): void {
   audio.startAmbience(th);
 }
 function activate(): void {
+  viewCache = null;
   app.phase = "active";
   app.results = null;
   resolveLeft = -1;
-  showScreen("play", board.firstFocus());
+  showScreen("play", null);
   audio.setMusicIntensity(2);
   announce(tr("Round started"));
 }
@@ -261,21 +359,18 @@ export function startLesson(id: string): void {
   announce(tr(got.lesson.intro), true);
 }
 export function startPractice(diffId: string): void {
-  const seed = "p-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6).toString(36);
-  startRound(practiceContent(diffId || "casual", seed) as Content, "practice", { difficultyId: diffId });
+  startRound(practiceContent(diffId || "casual", newRoundSeed("p"), { timed: settings.practiceTimer }) as Content, "practice", { difficultyId: diffId });
 }
 export function startChallenge(id: string): void {
   if (!CHALLENGES.find((x) => x.id === id)) return;
   startRound(challengeContent(id, "fixed-" + id) as Content, "challenge", { challengeId: id });
 }
-export function startDaily(): void {
-  const key = round.dailyDateKey || utcToday();
-  round.dailyDateKey = key;
-  startRound(dailyContent(key) as Content, "daily");
-}
 export function restartCurrent(): void {
   if (!session) return;
-  startRound(session.content as Content, round.mode, { lesson: round.lesson, stageIndex: round.stageIndex, challengeId: round.challengeId, difficultyId: round.difficultyId });
+  startRound(session.content as Content, round.mode, {
+    lesson: round.lesson, stageIndex: round.stageIndex, challengeId: round.challengeId, difficultyId: round.difficultyId,
+    dailyDateKey: round.dailyDateKey, dailyTask: round.dailyTask, month: round.month,
+  });
 }
 function teardownRound(): void {
   audio.stopAmbience();
@@ -294,7 +389,7 @@ function storeSnapshot(): void {
       ...session.snapshot(),
       meta: {
         stageIndex: round.stageIndex, challengeId: round.challengeId, difficultyId: round.difficultyId,
-        dailyDateKey: round.dailyDateKey, lessonId: round.lesson ? round.lesson.id : null,
+        dailyDateKey: round.dailyDateKey, dailyTask: round.dailyTask, month: round.month, lessonId: round.lesson ? round.lesson.id : null,
         lessonStepIndex: round.lessonStep, elapsedMs: elapsedMs(),
       },
     });
@@ -318,6 +413,8 @@ export function resumeSnapshot(): void {
   round.challengeId = meta.challengeId ?? null;
   round.difficultyId = meta.difficultyId ?? null;
   round.dailyDateKey = meta.dailyDateKey ?? null;
+  round.dailyTask = meta.dailyTask ?? null;
+  round.month = meta.month ?? null;
   round.lesson = meta.lessonId ? (LESSONS.find((l) => l.id === meta.lessonId) || null) : null;
   s.lesson = round.lesson;
   round.lessonStep = meta.lessonStepIndex ?? snap.lessonStep ?? 0;
@@ -381,11 +478,17 @@ export function onCell(cell: number): void {
   const occupied = s.state.cells[cell] !== null;
   // A tray card in hand and an occupied cell: explain, don't forward.
   if (occupied && round.selectedTray !== null) {
-    announce(tr(REASON_TEXT["cell-occupied"]!), true);
-    toast(tr(REASON_TEXT["cell-occupied"]!), "warn");
+    dispatch({ type: "place", tray: round.selectedTray, cell });
     return;
   }
   if (!occupied && round.selectedTray !== null) { dispatch({ type: "place", tray: round.selectedTray, cell }); return; }
+  if (round.mode === "studio") {
+    if (occupied) {
+      round.selectedCell = round.selectedCell === cell ? null : cell;
+      audio.event("select");
+    } else dispatch({ type: "studioOffer", cell });
+    return;
+  }
   if (!occupied && round.selectedCell !== null) {
     toast(tr("Recall the card first, then place it here."), "warn");
     audio.event("invalid");
@@ -406,7 +509,14 @@ export function cancel(): void {
   else if (round.selectedCell !== null) round.selectedCell = null;
   else pause();
 }
-export function rotate(): void { if (canInteract() && round.selectedTray !== null) dispatch({ type: "rotateTray", tray: round.selectedTray }); }
+export function rotate(): void {
+  if (!canInteract()) return;
+  if (round.selectedTray !== null) dispatch({ type: "rotateTray", tray: round.selectedTray });
+  else if (round.mode === "studio" && round.selectedCell !== null && view().canRotate) dispatch({ type: "rotateCell", cell: round.selectedCell });
+}
+export function shuffle(): void {
+  if (canInteract() && view().canShuffle) dispatch({ type: "shuffleTray" });
+}
 export function lock(): void { if (canInteract() && round.selectedCell !== null && view().canLock) dispatch({ type: "lock", cell: round.selectedCell }); }
 export function recall(): void { if (canInteract() && round.selectedCell !== null && view().canRecall) dispatch({ type: "recall", cell: round.selectedCell }); }
 export function undo(): void {
@@ -423,13 +533,36 @@ export function undo(): void {
     caption(N("undo"));
   } else toast(tr("Undo is not available here."), "warn");
 }
+/** Finds one concrete fitting (tray, cell) pair against placed neighbors for visual hint highlighting. */
+function findFittingHintTarget(st: Session["state"]): { tray: number; cell: number } | null {
+  for (let cell = 0; cell < st.cells.length; cell++) {
+    if (st.cells[cell] !== null) continue;
+    const touching = (neighbors(st, cell) as number[]).filter((n) => st.cells[n] !== null);
+    if (!touching.length) continue;
+    const required = touching.map((n) => {
+      const dir = directionBetween(st, cell, n) as number;
+      const motif = (effectiveEdges(st.cards[st.cells[n]!]!) as number[])[(dir + 2) % 4];
+      return { dir, motif };
+    });
+    for (let tray = 0; tray < st.tray.length; tray++) {
+      const id = st.tray[tray];
+      if (!id) continue;
+      const edges = effectiveEdges(st.cards[id]!) as number[];
+      if (required.every(({ dir, motif }) => edges[dir] === motif)) return { tray, cell };
+    }
+  }
+  return null;
+}
 export function hint(): void {
   if (!session || !canInteract() || !view().canHint) return;
-  const h = session.hint();
+  const h = session.hint() as { cell?: number | null; tray?: number | null; text?: string } | null;
   if (h) {
-    round.hint = h;
+    const target = h.tray == null && h.cell == null ? findFittingHintTarget(session.state) : null;
+    round.hint = target ? { ...h, tray: target.tray, cell: target.cell } : h;
     audio.event("hint");
-    announce(tr(h.text));
+    announce(tr(h.text ?? ""));
+    toast(tr(h.text ?? ""), "info");
+    storeSnapshot();
   } else toast(tr("No hint available right now."), "info");
 }
 
@@ -440,8 +573,8 @@ function dispatch(cmd: Cmd): void {
   const res = s.dispatch(cmd, elapsedMs());
   handleEvents(res.events || [], res.ok);
   if (res.ok) {
-    round.selectedTray = null;
-    round.selectedCell = null;
+    round.selectedTray = cmd.type === "rotateTray" ? cmd.tray ?? null : null;
+    round.selectedCell = cmd.type === "studioOffer" || cmd.type === "rotateCell" ? cmd.cell ?? null : null;
     round.hint = null;
     checkLessonProgress(cmd.type);
     storeSnapshot();
@@ -464,11 +597,12 @@ export const REASON_TEXT: Record<string, string> = {
   "lock-disabled": N("Locking is not part of this puzzle."),
   "already-locked": N("That card is already locked."),
   "neighbors-mismatch": N("Locking needs every placed neighbor to match."),
+  "studio-edge-mismatch": N("Every touching edge must match."),
   "no-tray-slot": N("That card is anchored to the table and cannot be recalled."),
   "not-terminal": N("The round cannot be settled yet."),
 };
 
-type Ev = { type: string; reason?: string; matched?: number };
+type Ev = { type: string; reason?: string; matched?: number; chain?: number; chainBonus?: number };
 function handleEvents(events: Ev[], ok: boolean): void {
   if (!ok) {
     if (events.some((e) => e.type === "invalid")) { audio.event("invalid"); haptic(40); render.invalid(); }
@@ -477,7 +611,8 @@ function handleEvents(events: Ev[], ok: boolean): void {
       if (e.type === "place") audio.event("place");
       else if (e.type === "recall") audio.event("recall");
       else if (e.type === "swap") audio.event("swap");
-      else if (e.type === "rotateTray") audio.event("rotate");
+      else if (e.type === "rotateTray" || e.type === "rotateCell") audio.event("rotate");
+      else if (e.type === "shuffleTray" || e.type === "studioOffer") audio.event("select");
       else if (e.type === "lock") audio.event("lock");
       else if (e.type === "board" && round.prevMatched !== undefined && (e.matched ?? 0) > round.prevMatched) { audio.event("match"); flourish(); }
       if (e.type === "board") round.prevMatched = e.matched;
@@ -493,18 +628,28 @@ function handleEvents(events: Ev[], ok: boolean): void {
         break;
       }
       case "terminal": {
-        const key = N("Round over — results are ready.");
+        const won = e.reason === "complete";
+        const key = won ? N("Mosaic complete!") : N("Round over — results are ready.");
         announce(tr(key), true);
-        toast(tr(key), "info");
-        caption(e.reason === "complete" ? N("mosaic complete") : N("round over"));
-        render.terminal(e.reason === "complete");
+        toast(tr(key), won ? "success" : "info");
+        caption(won ? N("mosaic complete") : N("round over"));
+        render.terminal(won);
         break;
       }
-      case "lock": announce(tr("Card locked.")); caption(N("card locked")); break;
+      case "lock":
+        if (e.chainBonus) {
+          const chain = tr("Lock chain ×{n} · +{points}", { n: e.chain ?? 0, points: e.chainBonus });
+          announce(chain);
+          toast(chain, "success");
+          flourish();
+        } else announce(tr("Card locked."));
+        caption(N("card locked"));
+        break;
       case "place": caption(N("card placed")); break;
       case "recall": caption(N("card recalled")); break;
       case "swap": caption(N("cards swapped")); break;
-      case "rotateTray": caption(N("card rotated")); break;
+      case "rotateTray": case "rotateCell": caption(N("card rotated")); break;
+      case "shuffleTray": announce(tr("Tray shuffled.")); break;
       default: break;
     }
   }
@@ -529,7 +674,8 @@ function checkLessonProgress(cmdType: string): void {
 // ------------------------------------------------------------------ the view model
 export interface View {
   legalCells: number[]; lockableCells: number[]; canUndo: boolean; canHint: boolean; canRotate: boolean; canLock: boolean; canRecall: boolean;
-  movesLeft: number | null; timeLeftMs: number | null; analysis: { matched: number; mismatched: number; open: number };
+  canShuffle: boolean; movesLeft: number | null; timeLeftMs: number | null; clockMs: number | null;
+  analysis: { matched: number; mismatched: number; open: number };
 }
 let viewCache: { tick: number; sel: string; steps: number; v: View } | null = null;
 /** What the HUD and board show for the live round (recomputed when the state or selection changes). */
@@ -542,15 +688,20 @@ export function view(): View {
   const legalCells = round.selectedTray !== null ? all.filter((c) => c.type === "place" && c.tray === round.selectedTray).map((c) => c.cell!) : [];
   const lockableCells = all.filter((c) => c.type === "lock").map((c) => c.cell!);
   const el = elapsedMs();
+  const content = s.content as Content;
+  const timeLeftMs = st.timeLimitMs !== null ? Math.max(0, st.timeLimitMs - el) : null;
   const v: View = {
     legalCells, lockableCells,
     canUndo: s.undoAllowed && s.snapshots.length > 0 && !s.result,
     canHint: s.hintAllowed && !s.result,
-    canRotate: st.mechanics.rotation && round.selectedTray !== null && st.tray[round.selectedTray] !== null,
+    canRotate: round.selectedTray !== null ? st.mechanics.rotation && st.tray[round.selectedTray] !== null
+      : round.selectedCell !== null && all.some(c => c.type === "rotateCell" && c.cell === round.selectedCell),
     canLock: st.mechanics.lock && round.selectedCell !== null && lockableCells.includes(round.selectedCell),
-    canRecall: round.selectedCell !== null && st.cells[round.selectedCell] !== null && !st.cards[st.cells[round.selectedCell]!]!.locked,
+    canRecall: round.selectedCell !== null && all.some(c => c.type === "recall" && c.cell === round.selectedCell),
+    canShuffle: all.some(c => c.type === "shuffleTray"),
     movesLeft: st.moveLimit !== null ? Math.max(0, st.moveLimit - st.movesUsed) : null,
-    timeLeftMs: st.timeLimitMs !== null ? Math.max(0, st.timeLimitMs - el) : null,
+    timeLeftMs,
+    clockMs: timeLeftMs ?? (content.goals.timerVisible !== false && round.mode !== "learn" && round.mode !== "studio" ? el : null),
     analysis: s.analysis(),
   };
   viewCache = { tick: st.tick, sel, steps: round.steps, v };
@@ -563,17 +714,20 @@ function enterResolving(steps: number): void {
   app.phase = "resolving";
   resolveLeft = steps;
 }
-function scoreBreakdown(r: NonNullable<Session["result"]>): ResultsView["breakdown"] {
+function scoreBreakdown(r: NonNullable<Session["result"]>, timerVisible: boolean, content: Content): ResultsView["breakdown"] {
   const s = r.score;
-  return [
+  const rows: ResultsView["breakdown"] = [
     { label: N("Matched edges"), value: s.matched },
-    { label: N("Locked cards"), value: s.locks },
-    { label: N("Completion bonus"), value: s.completion },
-    { label: N("Time bonus"), value: s.timeBonus },
-    { label: N("Swap penalty"), value: -s.swapPenalty },
-    { label: N("Invalid actions"), value: -s.invalidPenalty },
-    { label: N("Total"), value: s.total, total: true },
   ];
+  if (s.locks > 0 || content.mechanics.lock) rows.push({ label: N("Locked cards"), value: s.locks });
+  if (s.chainBonus && s.chainBonus > 0) rows.push({ label: N("Lock chain bonus"), value: s.chainBonus });
+  rows.push({ label: N("Completion bonus"), value: s.completion });
+  if (s.noHelpBonus && s.noHelpBonus > 0) rows.push({ label: N("No-help bonus"), value: s.noHelpBonus });
+  if (timerVisible && s.timeBonus > 0) rows.push({ label: N("Time bonus"), value: s.timeBonus });
+  if (s.swapPenalty > 0) rows.push({ label: N("Swap penalty"), value: -s.swapPenalty });
+  if (s.invalidPenalty > 0) rows.push({ label: N("Invalid actions"), value: -s.invalidPenalty });
+  rows.push({ label: N("Total"), value: s.total, total: true });
+  return rows;
 }
 function unlock(key: string): string[] {
   if (!unlockAchievement(achievements(), key)) return [];
@@ -589,7 +743,7 @@ function applyOutcome(result: NonNullable<Session["result"]>): string[] {
   const s = session!;
   const done = result.terminalReason === TERMINAL.COMPLETE;
   round.lastWasNewBest = false;
-  if (done) newly.push(...unlock("first_completion"));
+  if (done && round.mode !== "studio") newly.push(...unlock("first_completion"));
   if (round.mode === "journey" && round.stageIndex !== null) {
     const stage = JOURNEY[round.stageIndex]!;
     const rec = p.journey[stage.id] || {};
@@ -613,7 +767,29 @@ function applyOutcome(result: NonNullable<Session["result"]>): string[] {
     }
   }
   if (round.mode === "learn" && round.lesson && done) p.lessons[round.lesson.id] = { completed: true };
-  if (round.mode === "daily") {
+  if (round.mode === "daily" && round.dailyDateKey && round.dailyTask) {
+    const key = round.dailyDateKey;
+    const tasks = p.dailyTasks[key] || (p.dailyTasks[key] = {});
+    const previous = tasks[round.dailyTask];
+    const cleared = dailyTaskCleared(s.content, result);
+    round.lastWasNewBest = cleared && (!previous?.completed || result.score.total > previous.score);
+    tasks[round.dailyTask] = {
+      score: cleared ? Math.max(previous?.completed ? previous.score : 0, result.score.total) : previous?.score || 0,
+      completed: previous?.completed || cleared,
+    };
+    const month = key.slice(0, 7);
+    if (cleared && isFullMonth(month, p.dailyTasks)) p.monthMarks[month] = true;
+    if (cleared && DAILY_TASKS.every(task => tasks[task.id]?.completed)) {
+      let streak = 0;
+      const day = new Date(key + "T00:00:00Z");
+      while (DAILY_TASKS.every(task => p.dailyTasks[dailyKey(day)]?.[task.id]?.completed)) {
+        streak++;
+        day.setUTCDate(day.getUTCDate() - 1);
+      }
+      if (streak >= p.streak.count) p.streak = { lastDailyKey: key, count: streak };
+      if (streak >= 7) newly.push(...unlock("streak_7"));
+    }
+  } else if (round.mode === "daily") {
     const key = round.dailyDateKey || utcToday();
     const prev = p.dailies[key];
     round.lastWasNewBest = !prev || result.score.total > prev.score;
@@ -623,6 +799,11 @@ function applyOutcome(result: NonNullable<Session["result"]>): string[] {
       result: { total: result.score.total, reason: result.terminalReason },
     };
     if (done && Object.values(p.dailies).filter((d) => (d as { completed?: boolean }).completed).length >= 7) newly.push(...unlock("streak_7"));
+  }
+  if (round.mode === "monthly" && round.month) {
+    const prev = p.monthly[round.month];
+    round.lastWasNewBest = done && (!prev?.completed || result.score.total > prev.score);
+    p.monthly[round.month] = { score: Math.max(prev?.score || 0, done ? result.score.total : 0), completed: prev?.completed || done };
   }
   if (round.mode === "challenge" && round.challengeId) {
     const prev = p.challenges[round.challengeId] || {};
@@ -650,6 +831,7 @@ function nextAction(result: NonNullable<Session["result"]>): ResultsView["next"]
     const idx = LESSONS.findIndex((l) => l.id === round.lesson!.id);
     return idx >= 0 && idx + 1 < LESSONS.length ? { label: N("Next lesson"), action: "next" } : { label: N("Lessons done — to title"), action: "title" };
   }
+  if (round.mode === "daily" && round.dailyTask) return { label: N("Daily tasks"), action: "daily" };
   return { label: N("Play again"), action: "retry" };
 }
 function showResults(): void {
@@ -662,11 +844,15 @@ function showResults(): void {
   audio.duck(false);
   const stars = round.mode === "journey" ? journeyStars(result, s.content.goals.par) : 0;
   const newly = applyOutcome(result);
-  recordLocal(result);
+  if (round.mode !== "studio") recordLocal(result);
   clearSnapshot();
+  const content = s.content as Content;
+  const objectiveCleared = round.dailyTask ? dailyTaskCleared(content, result) : null;
+  const timerVisible = content.goals.timerVisible !== false;
   const view: ResultsView = {
-    result, breakdown: scoreBreakdown(result), par: s.content.goals.par, stars, isNewBest: round.lastWasNewBest,
+    result, breakdown: scoreBreakdown(result, timerVisible, content), par: s.content.goals.par, stars, isNewBest: round.lastWasNewBest,
     next: nextAction(result), achievements: newly, mode: round.mode, lb: null,
+    timerVisible, objectiveCleared,
   };
   app.results = view;
   ui.clearToasts!();
@@ -675,14 +861,15 @@ function showResults(): void {
   audio.event(result.terminalReason === TERMINAL.COMPLETE ? "complete" : "fail");
   if (round.lastWasNewBest) setTimeout(() => audio.event("newBest"), 700);
   if (result.terminalReason === TERMINAL.COMPLETE) haptic(60);
-  // Signed in, every finished non-lesson round posts its total to the high-score board.
-  if (platform.signedIn() && round.mode !== "learn") {
+  if (platform.signedIn() && s.ranked && objectiveCleared !== false &&
+      (!round.dailyDateKey || round.dailyDateKey === utcToday()) && (!round.month || round.month === utcMonth())) {
     view.lb = { pending: true };
     void platform.postLeaderboard(result.score.total).then((r) => { view.lb = r; });
   }
 }
 export function resultsAction(action: ResultsView["next"]["action"]): void {
   if (action === "retry") restartCurrent();
+  else if (action === "daily") { goTitle(); modeSetup("daily"); }
   else if (action === "next") {
     if (round.mode === "journey" && round.stageIndex !== null) startJourney(round.stageIndex + 1);
     else if (round.mode === "learn" && round.lesson) {
@@ -737,9 +924,14 @@ onAction((e) => {
   if (app.screen !== "play") {
     if (e.action === "cancel" && fresh && app.screen !== "title") {
       if (app.screen === "results") resultsAction("title");
-      else if (app.screen === "journey" || app.screen === "lessons" || app.screen === "setup") showScreen("modes", "mode-learn");
+      else if (app.screen === "setup") showScreen(app.setup?.back || "modes");
+      else if (app.screen === "journey" || app.screen === "lessons" || app.screen === "custom" || app.screen === "daily") showScreen("modes", "mode-learn");
       else goTitle();
     }
+    return;
+  }
+  if (app.phase === "resolving") {
+    if (fresh && (e.action === "select" || e.action === "cancel")) showResults();
     return;
   }
   switch (e.action) {
@@ -754,6 +946,19 @@ onAction((e) => {
       // Nothing focused: the arrows start on the board.
       if (!ui.focused()) app.focusNext = board.firstFocus();
       break;
+  }
+});
+onKey((e) => {
+  if (!e.pressed || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (app.screen !== "play" || !canInteract() || !session) return;
+  if (e.code === "KeyR" && e.shiftKey && round.mode !== "learn" && round.mode !== "studio") {
+    if (session.state.movesUsed > 0) askConfirm("restart"); else restartCurrent();
+    return;
+  }
+  const m = /^Digit([1-9])$/.exec(e.code);
+  if (m) {
+    const slot = Number(m[1]) - 1;
+    if (slot < session.state.tray.length && session.state.tray[slot] !== null) onTray(slot);
   }
 });
 

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from './helpers.mjs';
 import { loadTables, codeKeys, audit, bootI18n } from './i18n-common.mjs';
-import { MOTIFS, THEMES, LESSONS, PRACTICE_DIFFICULTIES, CHALLENGES } from '../js/content.js';
+import { MOTIFS, THEMES, LESSONS, PRACTICE_DIFFICULTIES, CHALLENGES, DAILY_TASKS } from '../js/content.js';
 import { MODES } from '../js/session.js';
 import { ACHIEVEMENTS } from '../js/storage.js';
 
@@ -24,6 +24,7 @@ export function usedKeys() {
   for (const l of LESSONS) { keys.add(l.name); keys.add(l.intro); for (const s of l.steps || []) keys.add(s.text); }
   for (const d of PRACTICE_DIFFICULTIES) keys.add(d.name);
   for (const c of CHALLENGES) { keys.add(c.name); keys.add(c.blurb); }
+  for (const task of DAILY_TASKS) { keys.add(task.name); keys.add(task.description); }
   for (const m of Object.values(MODES)) keys.add(m.label);
   for (const a of ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }
   for (const m of read('js/session.js').matchAll(/text: '((?:[^'\\]|\\.)*)'/g)) keys.add(m[1]);

@@ -4,6 +4,26 @@ until 300 Play
 frames 10
 save title
 click Play
+until 120 Pause
+frames 30
+click Tray slot 3,
+frames 5
+click Row 2 column 2,
+frames 10
+click Tray slot 1,
+frames 5
+click Row 2 column 3,
+frames 10
+click Tray slot 2,
+frames 5
+click Row 3 column 2,
+frames 10
+until 240 Next stage
+frames 20
+click Title
+until 60 Play
+frames 10
+click Play
 until 60 Choose a mode
 frames 10
 save modes
@@ -12,7 +32,7 @@ until 60 Chapter 1
 frames 10
 save journey
 click Stage 1,
-until 120 Rotate
+until 120 Pause
 frames 60
 save play
 click Tray slot 3,
@@ -32,6 +52,6 @@ frames 30
 expect Score breakdown
 save results
 click Next stage
-until 120 Rotate
+until 120 Pause
 frames 20
 save stage-2
