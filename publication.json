@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.629438+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T13:31:45.270212+00:00",
+    "coverArtUpdatedAt": "2026-12-18T14:58:15.491143+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T13:31:45.25513+00:00",
+      "deployedAt": "2026-12-18T14:58:13.982057+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Arrange patterned cards in a grid so every touching edge matches and the whole mosaic fits together.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T13:31:45.461Z",
-  "sourceCommit": "83cfc00576d1e95b57b7c4c9667382b8d3735844",
-  "bytesReceived": 3890709,
-  "archiveSha256": "a3d173eda99b599bf6073b8ad675cda3f75490d79c3f118dc1cad58356149903",
+  "publishedAt": "2026-12-18T14:58:15.672Z",
+  "sourceCommit": "212452b7e6e4dc5d6c1f5eab815eb01a9088f6fb",
+  "bytesReceived": 3890651,
+  "archiveSha256": "cb9cc7098fbb09648e24321c429fcd9b22effb887b0be49c07d254a75ac5378a",
   "indexSha256": "3d2eef6eece623bd2a2bafdb419f251653e119a5c2f0d5327e2386066d016307",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3890709,
+    "bytesReceived": 3890651,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
